@@ -132,6 +132,10 @@ SoapyVITA49::SoapyVITA49(const SoapySDR::Kwargs &args)
                 if (!std::isfinite(timeout) || timeout < 1 || timeout > 300000)
                     throw std::invalid_argument("ctrl_timeout must be 1..300000 milliseconds");
                 _controlTimeoutMs = (int)timeout;
+                double keepalive = argNum(args, "ctrl_keepalive", 0.0);
+                if (!std::isfinite(keepalive) || keepalive < 0.0 || keepalive > 86400.0)
+                    throw std::invalid_argument("ctrl_keepalive must be 0..86400 seconds");
+                _controlKeepaliveSec = keepalive;
                 VRT::ContextInfo cur;
                 if (_control->probe(_controlTimeoutMs, &cur)) {
                     SoapySDR::logf(SOAPY_SDR_INFO,
@@ -446,6 +450,14 @@ bool SoapyVITA49::applyControl(int direction, size_t channel, uint32_t cif0Bit,
             "source", what);
     }
     return false;
+}
+
+void SoapyVITA49::maybeSendKeepalive()
+{
+    if (_controlKeepaliveSec <= 0.0 || !controlAvailable())
+        return;
+    if (_control->elapsedSinceSendSec() >= _controlKeepaliveSec)
+        _control->keepalive();
 }
 
 /* ------------------------------------------------------------------ */

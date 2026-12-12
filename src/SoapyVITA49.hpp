@@ -375,6 +375,7 @@ private:
      */
     bool applyControl(int direction, size_t channel, uint32_t cif0Bit,
                       double value, const char *what);
+    void maybeSendKeepalive();
 
     std::vector<std::unique_ptr<RxChannel>> _rx;
     std::vector<std::unique_ptr<TxChannel>> _tx;
@@ -389,6 +390,7 @@ private:
     std::unique_ptr<Control::Session> _control;
     bool _controlWarned = false;
     int _controlTimeoutMs = 500;
+    double _controlKeepaliveSec = 0.0;
     bool controlAvailable() const { return _control && _control->available(); }
 
     bool            _haveGainRange = false;   /* gain_range= given */

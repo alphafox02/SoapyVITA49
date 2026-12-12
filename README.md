@@ -332,7 +332,9 @@ recorded, so `getFrequency` and `getGain` keep reporting what the source has.
 `control=on` makes a missing control path an error rather than a fallback, and
 `control=off` skips the probe. A controllee whose profile differs from the
 specification can be accommodated by replacing the Control and Acknowledge Mode
-word with `ctrl_cam=0x...`.
+word with `ctrl_cam=0x...`. For controllees that enforce a control inactivity
+timeout, `ctrl_keepalive=<seconds>` sends a periodic no-action, no-ACK command
+while streaming whenever no other control command was sent during the interval.
 
 ## Timestamps
 
@@ -435,6 +437,7 @@ upon.
 | `control` | `auto` | `auto`, `on` or `off` |
 | `ctrl_addr`, `ctrl_port` | source address, data port | Where commands are sent |
 | `ctrl_timeout` | 500 ms | Acknowledgement wait |
+| `ctrl_keepalive` | `0` (off) | Periodic no-action, no-ACK keepalive interval in seconds while streaming |
 | `ctrl_cam` | computed | Raw Control and Acknowledge Mode word |
 | `ctrl_dry_run` | `0` | Ask the controllee to validate commands without applying them |
 | `ctrl_ack` | `1` | Wait for an acknowledgement before committing a change |

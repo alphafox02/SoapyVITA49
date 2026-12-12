@@ -20,6 +20,13 @@
 
 namespace Control {
 
+static int64_t monoNowNs()
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
 Session::Session() {}
 
 Session::~Session() { close(); }
@@ -30,12 +37,14 @@ bool Session::open(const std::string &destAddr, uint16_t destPort,
 {
     close();
 
+    std::lock_guard<std::mutex> lk(_mtx);
     _destAddr     = destAddr;
     _destPort     = destPort;
     _streamId     = streamId;
     _controllerId = controllerId;
     _swap         = swap;
-    _available    = false;
+    _available.store(false, std::memory_order_release);
+    _lastSendNs.store(0, std::memory_order_relaxed);
 
     _sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (_sock < 0) {
@@ -69,11 +78,12 @@ bool Session::open(const std::string &destAddr, uint16_t destPort,
 
 void Session::close()
 {
+    std::lock_guard<std::mutex> lk(_mtx);
     if (_sock >= 0) {
         ::close(_sock);
         _sock = -1;
     }
-    _available = false;
+    _available.store(false, std::memory_order_release);
 }
 
 uint32_t Session::buildCam(bool queryState) const
@@ -154,7 +164,8 @@ bool Session::exchange(const std::vector<uint8_t> &pkt, uint32_t messageId,
         _lastError = std::string("control send: ") + strerror(errno);
         return false;
     }
-    _sent++;
+    _sent.fetch_add(1, std::memory_order_relaxed);
+    _lastSendNs.store(monoNowNs(), std::memory_order_relaxed);
 
     if (ack == nullptr || timeoutMs <= 0)
         return true;   /* fire and forget */
@@ -195,7 +206,7 @@ bool Session::exchange(const std::vector<uint8_t> &pkt, uint32_t messageId,
             continue;
 
         *ack = got;
-        _acks++;
+        _acks.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
 
@@ -205,6 +216,7 @@ bool Session::exchange(const std::vector<uint8_t> &pkt, uint32_t messageId,
 
 bool Session::probe(int timeoutMs, VRT::ContextInfo *current)
 {
+    std::lock_guard<std::mutex> lk(_mtx);
     if (_sock < 0)
         return false;
 
@@ -237,14 +249,16 @@ bool Session::probe(int timeoutMs, VRT::ContextInfo *current)
     if (!exchange(pkt, messageId, timeoutMs, &ack))
         return false;
 
-    _available = !ack.hadErrors;
+    bool ok = !ack.hadErrors;
+    _available.store(ok, std::memory_order_release);
     if (current != nullptr)
         *current = ack.fields;
-    return _available;
+    return ok;
 }
 
 bool Session::setField(uint32_t cif0Bit, double value, int timeoutMs)
 {
+    std::lock_guard<std::mutex> lk(_mtx);
     if (_sock < 0)
         return false;
 
@@ -288,6 +302,7 @@ bool Session::setField(uint32_t cif0Bit, double value, int timeoutMs)
 
 bool Session::query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out)
 {
+    std::lock_guard<std::mutex> lk(_mtx);
     if (_sock < 0)
         return false;
 
@@ -318,6 +333,46 @@ bool Session::query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out)
     if (out != nullptr)
         *out = ack.fields;
     return !ack.hadErrors;
+}
+
+bool Session::keepalive()
+{
+    /* If another control exchange is already running, it is refreshing the
+     * server's activity timer right now; skip without blocking the RX thread. */
+    std::unique_lock<std::mutex> lk(_mtx, std::try_to_lock);
+    if (!lk.owns_lock())
+        return true;
+    if (_sock < 0)
+        return false;
+
+    uint32_t cam = CAM_CONTROLLEE_ENABLE;
+    if (_controllerId != 0)
+        cam |= CAM_CONTROLLER_ENABLE;
+    /* ACTION_NONE with no REQ_* bits: zero-action, no-ACK heartbeat. */
+    cam |= ((uint32_t)ACTION_NONE << CAM_ACTION_SHIFT);
+
+    uint32_t messageId = _nextMessageId++;
+
+    VRT::Builder b(_swap);
+    b.begin(VRT::PKT_COMMAND, _count++);
+    b.setStreamId(_streamId);
+    b.appendWord(cam);
+    b.appendWord(messageId);
+    b.appendWord(_streamId);
+    if (_controllerId != 0)
+        b.appendWord(_controllerId);
+    b.appendWord(0); /* empty CIF0 */
+    const std::vector<uint8_t> &pkt = b.finish();
+
+    return exchange(pkt, messageId, 0, nullptr);
+}
+
+double Session::elapsedSinceSendSec() const
+{
+    int64_t last = _lastSendNs.load(std::memory_order_relaxed);
+    if (last <= 0)
+        return 1e9;
+    return (double)(monoNowNs() - last) * 1e-9;
 }
 
 } /* namespace Control */

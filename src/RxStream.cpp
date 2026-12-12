@@ -570,8 +570,12 @@ void SoapyVITA49::receiverLoop(RxEndpoint *ep)
     }
 
     bool warnedTruncation = false;
+    const bool driveKeepalive = !_endpoints.empty() && (_endpoints[0].get() == ep);
 
     while (ep->run.load(std::memory_order_relaxed)) {
+        if (driveKeepalive)
+            maybeSendKeepalive();
+
         struct pollfd pfd;
         pfd.fd     = ep->sock;
         pfd.events = POLLIN;
@@ -580,6 +584,7 @@ void SoapyVITA49::receiverLoop(RxEndpoint *ep)
         if (poll(&pfd, 1, 200) <= 0)
             continue;
 
+        unsigned batches = 0;
         for (;;) {
             int n = recvmmsg(ep->sock, msgs.data(), (unsigned)kBatch,
                              MSG_DONTWAIT, nullptr);
@@ -603,6 +608,9 @@ void SoapyVITA49::receiverLoop(RxEndpoint *ep)
                                (size_t)msgs[i].msg_len);
             }
 
+            if (driveKeepalive && (++batches & 15u) == 0)
+                maybeSendKeepalive();
+
             /* A short batch means the socket is drained; go back to polling
              * rather than spinning on empty reads. */
             if ((size_t)n < kBatch)
@@ -611,8 +619,12 @@ void SoapyVITA49::receiverLoop(RxEndpoint *ep)
     }
 #else
     std::vector<uint8_t> buf(65536);
+    const bool driveKeepalive = !_endpoints.empty() && (_endpoints[0].get() == ep);
 
     while (ep->run.load(std::memory_order_relaxed)) {
+        if (driveKeepalive)
+            maybeSendKeepalive();
+
         struct pollfd pfd;
         pfd.fd     = ep->sock;
         pfd.events = POLLIN;

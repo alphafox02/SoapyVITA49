@@ -9,7 +9,9 @@
 
 #include "VRT.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -156,8 +158,23 @@ public:
      */
     bool query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out);
 
+    /**
+     * @brief Send a fire-and-forget no-action keepalive command (no ACK requested).
+     *
+     * Refreshes controllees that enforce a control inactivity timeout without
+     * blocking on a reply or modifying receiver state. Skips immediately if
+     * another control exchange is already in progress.
+     *
+     * @return True if a keepalive datagram was sent or skipped because another
+     *         command was in flight.
+     */
+    bool keepalive();
+
+    /** @brief Seconds elapsed since the last command datagram was sent. */
+    double elapsedSinceSendSec() const;
+
     /** @brief Whether the controllee has answered a probe. */
-    bool available() const { return _available; }
+    bool available() const { return _available.load(std::memory_order_acquire); }
 
     /**
      * @brief Replace the computed CAM word.
@@ -176,31 +193,33 @@ public:
     const std::string &lastError() const { return _lastError; }
 
     /** @brief Commands sent since the session opened. */
-    uint64_t commandsSent() const { return _sent; }
+    uint64_t commandsSent() const { return _sent.load(std::memory_order_relaxed); }
 
     /** @brief Acknowledgements matched since the session opened. */
-    uint64_t acksReceived() const { return _acks; }
+    uint64_t acksReceived() const { return _acks.load(std::memory_order_relaxed); }
 
 private:
     uint32_t buildCam(bool queryState) const;
     bool exchange(const std::vector<uint8_t> &pkt, uint32_t messageId,
                   int timeoutMs, Ack *ack);
 
+    mutable std::mutex _mtx;
     int         _sock = -1;
     std::string _destAddr;
     uint16_t    _destPort = 0;
     uint32_t    _streamId = 0;
     uint32_t    _controllerId = 0;
     bool        _swap = false;
-    bool        _available = false;
+    std::atomic<bool> _available{false};
     bool        _requestAck = true;
     bool        _camOverride = false;
     uint32_t    _cam = 0;
     ActionMode  _action = ACTION_EXECUTE;
     uint32_t    _nextMessageId = 1;
     uint8_t     _count = 0;
-    uint64_t    _sent = 0;
-    uint64_t    _acks = 0;
+    std::atomic<uint64_t> _sent{0};
+    std::atomic<uint64_t> _acks{0};
+    std::atomic<int64_t>  _lastSendNs{0};
     std::string _lastError;
 };
 
