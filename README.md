@@ -336,6 +336,10 @@ word with `ctrl_cam=0x...`. For controllees that enforce a control inactivity
 timeout, `ctrl_keepalive=<seconds>` sends a periodic no-action, no-ACK command
 while streaming whenever no other control command was sent during the interval.
 
+Multi-channel devices (`sid=all`, `sid=0x101+0x102`, or `sid=0x101,nchan=2`)
+probe, control, and keep alive every channel independently using each channel's
+own stream identifier over the shared control socket.
+
 ## Timestamps
 
 Signal data packets carry a timestamp, reported as `timeNs` from
@@ -416,7 +420,8 @@ upon.
 | --- | --- | --- |
 | `addr` | `0.0.0.0` | Address to bind, or a multicast group to join |
 | `port` | `4991` | UDP port |
-| `sid` | `any` | Stream identifier, `all` for multi-channel, or `any` |
+| `sid` | `any` | Stream identifier, `+`/`:`/`;`-separated list, `all` for discovered multi-channel, or `any` |
+| `nchan` | from `sid` | Number of RX channels (sequential SIDs from `sid`, or `0x1` when `sid` is omitted) |
 | `format` | from context | Force the payload format |
 | `hdr_endian` | detected | `big` or `little` |
 | `data_endian` | follows header | `big` or `little` |

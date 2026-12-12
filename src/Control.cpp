@@ -20,7 +20,7 @@
 
 namespace Control {
 
-static int64_t monoNowNs()
+int64_t Session::monotonicNowNs()
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -44,7 +44,6 @@ bool Session::open(const std::string &destAddr, uint16_t destPort,
     _controllerId = controllerId;
     _swap         = swap;
     _available.store(false, std::memory_order_release);
-    _lastSendNs.store(0, std::memory_order_relaxed);
 
     _sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (_sock < 0) {
@@ -165,7 +164,6 @@ bool Session::exchange(const std::vector<uint8_t> &pkt, uint32_t messageId,
         return false;
     }
     _sent.fetch_add(1, std::memory_order_relaxed);
-    _lastSendNs.store(monoNowNs(), std::memory_order_relaxed);
 
     if (ack == nullptr || timeoutMs <= 0)
         return true;   /* fire and forget */
@@ -216,6 +214,13 @@ bool Session::exchange(const std::vector<uint8_t> &pkt, uint32_t messageId,
 
 bool Session::probe(int timeoutMs, VRT::ContextInfo *current)
 {
+    bool ok = probe(_streamId, timeoutMs, current);
+    _available.store(ok, std::memory_order_release);
+    return ok;
+}
+
+bool Session::probe(uint32_t streamId, int timeoutMs, VRT::ContextInfo *current)
+{
     std::lock_guard<std::mutex> lk(_mtx);
     if (_sock < 0)
         return false;
@@ -233,10 +238,10 @@ bool Session::probe(int timeoutMs, VRT::ContextInfo *current)
 
     VRT::Builder b(_swap);
     b.begin(VRT::PKT_COMMAND, _count++);
-    b.setStreamId(_streamId);
+    b.setStreamId(streamId);
     b.appendWord(buildCam(true));
     b.appendWord(messageId);
-    b.appendWord(_streamId);            /* controllee ID */
+    b.appendWord(streamId);             /* controllee ID */
     if (_controllerId != 0)
         b.appendWord(_controllerId);
 
@@ -250,13 +255,20 @@ bool Session::probe(int timeoutMs, VRT::ContextInfo *current)
         return false;
 
     bool ok = !ack.hadErrors;
-    _available.store(ok, std::memory_order_release);
+    if (ok)
+        _available.store(true, std::memory_order_release);
     if (current != nullptr)
         *current = ack.fields;
     return ok;
 }
 
 bool Session::setField(uint32_t cif0Bit, double value, int timeoutMs)
+{
+    return setField(_streamId, cif0Bit, value, timeoutMs);
+}
+
+bool Session::setField(uint32_t streamId, uint32_t cif0Bit, double value,
+                       int timeoutMs)
 {
     std::lock_guard<std::mutex> lk(_mtx);
     if (_sock < 0)
@@ -278,10 +290,10 @@ bool Session::setField(uint32_t cif0Bit, double value, int timeoutMs)
 
     VRT::Builder b(_swap);
     b.begin(VRT::PKT_COMMAND, _count++);
-    b.setStreamId(_streamId);
+    b.setStreamId(streamId);
     b.appendWord(buildCam(false));
     b.appendWord(messageId);
-    b.appendWord(_streamId);
+    b.appendWord(streamId);
     if (_controllerId != 0)
         b.appendWord(_controllerId);
     VRT::appendCIF0(b, set);
@@ -302,6 +314,12 @@ bool Session::setField(uint32_t cif0Bit, double value, int timeoutMs)
 
 bool Session::query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out)
 {
+    return query(_streamId, cif0Bits, timeoutMs, out);
+}
+
+bool Session::query(uint32_t streamId, uint32_t cif0Bits, int timeoutMs,
+                    VRT::ContextInfo *out)
+{
     std::lock_guard<std::mutex> lk(_mtx);
     if (_sock < 0)
         return false;
@@ -317,10 +335,10 @@ bool Session::query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out)
 
     VRT::Builder b(_swap);
     b.begin(VRT::PKT_COMMAND, _count++);
-    b.setStreamId(_streamId);
+    b.setStreamId(streamId);
     b.appendWord(buildCam(true));
     b.appendWord(messageId);
-    b.appendWord(_streamId);
+    b.appendWord(streamId);
     if (_controllerId != 0)
         b.appendWord(_controllerId);
     VRT::appendCIF0(b, want);
@@ -337,12 +355,15 @@ bool Session::query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out)
 
 bool Session::keepalive()
 {
-    /* If another control exchange is already running, it is refreshing the
-     * server's activity timer right now; skip without blocking the RX thread. */
+    return keepalive(_streamId);
+}
+
+bool Session::keepalive(uint32_t streamId)
+{
+    /* Never block the RX loop if another control exchange holds the mutex;
+     * return false so the caller retries this stream ID on the next poll. */
     std::unique_lock<std::mutex> lk(_mtx, std::try_to_lock);
-    if (!lk.owns_lock())
-        return true;
-    if (_sock < 0)
+    if (!lk.owns_lock() || _sock < 0)
         return false;
 
     uint32_t cam = CAM_CONTROLLEE_ENABLE;
@@ -355,24 +376,20 @@ bool Session::keepalive()
 
     VRT::Builder b(_swap);
     b.begin(VRT::PKT_COMMAND, _count++);
-    b.setStreamId(_streamId);
+    b.setStreamId(streamId);
     b.appendWord(cam);
     b.appendWord(messageId);
-    b.appendWord(_streamId);
+    b.appendWord(streamId);
     if (_controllerId != 0)
         b.appendWord(_controllerId);
     b.appendWord(0); /* empty CIF0 */
     const std::vector<uint8_t> &pkt = b.finish();
 
-    return exchange(pkt, messageId, 0, nullptr);
-}
-
-double Session::elapsedSinceSendSec() const
-{
-    int64_t last = _lastSendNs.load(std::memory_order_relaxed);
-    if (last <= 0)
-        return 1e9;
-    return (double)(monoNowNs() - last) * 1e-9;
+    /* Send directly without mutating _lastError from the RX thread. */
+    if (send(_sock, pkt.data(), pkt.size(), 0) != (ssize_t)pkt.size())
+        return false;
+    _sent.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 } /* namespace Control */

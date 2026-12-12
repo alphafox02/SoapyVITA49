@@ -632,11 +632,14 @@ void SoapyVITA49::receiverLoop(RxEndpoint *ep)
         if (poll(&pfd, 1, 200) <= 0)
             continue;
 
+        unsigned pkts = 0;
         for (;;) {
             ssize_t n = recv(ep->sock, buf.data(), buf.size(), MSG_DONTWAIT);
             if (n <= 0)
                 break;
             handleRxPacket(ep, buf.data(), (size_t)n);
+            if (driveKeepalive && (++pkts & 255u) == 0)
+                maybeSendKeepalive();
         }
     }
 #endif

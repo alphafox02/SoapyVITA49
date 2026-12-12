@@ -138,6 +138,9 @@ public:
      */
     bool probe(int timeoutMs, VRT::ContextInfo *current);
 
+    /** @brief Probe a specific controllee stream identifier. */
+    bool probe(uint32_t streamId, int timeoutMs, VRT::ContextInfo *current);
+
     /**
      * @brief Set one CIF0 field.
      * @param cif0Bit One of CIF0_RF_REF_FREQ, CIF0_SAMPLE_RATE,
@@ -149,6 +152,9 @@ public:
      */
     bool setField(uint32_t cif0Bit, double value, int timeoutMs);
 
+    /** @brief Set one CIF0 field on a specific controllee stream identifier. */
+    bool setField(uint32_t streamId, uint32_t cif0Bit, double value, int timeoutMs);
+
     /**
      * @brief Query one or more CIF0 fields.
      * @param cif0Bits Fields to request, as a mask of CIF0Bit values.
@@ -158,20 +164,26 @@ public:
      */
     bool query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out);
 
+    /** @brief Query one or more CIF0 fields on a specific stream identifier. */
+    bool query(uint32_t streamId, uint32_t cif0Bits, int timeoutMs,
+               VRT::ContextInfo *out);
+
     /**
      * @brief Send a fire-and-forget no-action keepalive command (no ACK requested).
      *
      * Refreshes controllees that enforce a control inactivity timeout without
-     * blocking on a reply or modifying receiver state. Skips immediately if
-     * another control exchange is already in progress.
+     * blocking on a reply or modifying receiver state. Returns false without
+     * blocking if another control exchange is already in progress.
      *
-     * @return True if a keepalive datagram was sent or skipped because another
-     *         command was in flight.
+     * @return True if a keepalive datagram was sent on the socket.
      */
     bool keepalive();
 
-    /** @brief Seconds elapsed since the last command datagram was sent. */
-    double elapsedSinceSendSec() const;
+    /** @brief Send a fire-and-forget keepalive for a specific stream identifier. */
+    bool keepalive(uint32_t streamId);
+
+    /** @brief Monotonic clock timestamp in nanoseconds (matches keepalive timing). */
+    static int64_t monotonicNowNs();
 
     /** @brief Whether the controllee has answered a probe. */
     bool available() const { return _available.load(std::memory_order_acquire); }
@@ -181,16 +193,29 @@ public:
      * @param on Use @p cam instead of the computed value.
      * @param cam Raw CAM word.
      */
-    void setCamOverride(bool on, uint32_t cam) { _camOverride = on; _cam = cam; }
+    void setCamOverride(bool on, uint32_t cam) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _camOverride = on;
+        _cam = cam;
+    }
 
     /** @brief Set the action mode used by setField(). */
-    void setActionMode(ActionMode m) { _action = m; }
+    void setActionMode(ActionMode m) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _action = m;
+    }
 
     /** @brief Request acknowledgements for commands that change state. */
-    void setRequestAck(bool on) { _requestAck = on; }
+    void setRequestAck(bool on) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _requestAck = on;
+    }
 
     /** @brief Text of the most recent failure. */
-    const std::string &lastError() const { return _lastError; }
+    std::string lastError() const {
+        std::lock_guard<std::mutex> lk(_mtx);
+        return _lastError;
+    }
 
     /** @brief Commands sent since the session opened. */
     uint64_t commandsSent() const { return _sent.load(std::memory_order_relaxed); }
@@ -219,7 +244,6 @@ private:
     uint8_t     _count = 0;
     std::atomic<uint64_t> _sent{0};
     std::atomic<uint64_t> _acks{0};
-    std::atomic<int64_t>  _lastSendNs{0};
     std::string _lastError;
 };
 
