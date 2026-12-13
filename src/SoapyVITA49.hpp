@@ -139,6 +139,8 @@ struct RxChannel {
     std::atomic<uint64_t> gaps{0};
     std::atomic<uint64_t> overRange{0};
     std::atomic<long long> lastTimeNs{0};
+    std::atomic<bool>      controlAvailable{false};
+    std::atomic<int64_t>   lastCtrlSendNs{0};
 
     uint8_t  lastCount   = 0;
     bool     haveCount   = false;
@@ -373,8 +375,10 @@ private:
      * @param what Name of the operation, used in the warning.
      * @return True if the controllee applied the change.
      */
+    bool probeChannel(size_t channel, int timeoutMs);
     bool applyControl(int direction, size_t channel, uint32_t cif0Bit,
                       double value, const char *what);
+    void maybeSendKeepalive();
 
     std::vector<std::unique_ptr<RxChannel>> _rx;
     std::vector<std::unique_ptr<TxChannel>> _tx;
@@ -389,7 +393,9 @@ private:
     std::unique_ptr<Control::Session> _control;
     bool _controlWarned = false;
     int _controlTimeoutMs = 500;
-    bool controlAvailable() const { return _control && _control->available(); }
+    double _controlKeepaliveSec = 0.0;
+    bool controlAvailable() const;
+    bool channelControlAvailable(int direction, size_t channel) const;
 
     bool            _haveGainRange = false;   /* gain_range= given */
     SoapySDR::Range _gainRange;

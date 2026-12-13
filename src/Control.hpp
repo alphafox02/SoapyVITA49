@@ -9,7 +9,9 @@
 
 #include "VRT.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -136,6 +138,9 @@ public:
      */
     bool probe(int timeoutMs, VRT::ContextInfo *current);
 
+    /** @brief Probe a specific controllee stream identifier. */
+    bool probe(uint32_t streamId, int timeoutMs, VRT::ContextInfo *current);
+
     /**
      * @brief Set one CIF0 field.
      * @param cif0Bit One of CIF0_RF_REF_FREQ, CIF0_SAMPLE_RATE,
@@ -147,6 +152,9 @@ public:
      */
     bool setField(uint32_t cif0Bit, double value, int timeoutMs);
 
+    /** @brief Set one CIF0 field on a specific controllee stream identifier. */
+    bool setField(uint32_t streamId, uint32_t cif0Bit, double value, int timeoutMs);
+
     /**
      * @brief Query one or more CIF0 fields.
      * @param cif0Bits Fields to request, as a mask of CIF0Bit values.
@@ -156,51 +164,86 @@ public:
      */
     bool query(uint32_t cif0Bits, int timeoutMs, VRT::ContextInfo *out);
 
+    /** @brief Query one or more CIF0 fields on a specific stream identifier. */
+    bool query(uint32_t streamId, uint32_t cif0Bits, int timeoutMs,
+               VRT::ContextInfo *out);
+
+    /**
+     * @brief Send a fire-and-forget no-action keepalive command (no ACK requested).
+     *
+     * Refreshes controllees that enforce a control inactivity timeout without
+     * blocking on a reply or modifying receiver state. Returns false without
+     * blocking if another control exchange is already in progress.
+     *
+     * @return True if a keepalive datagram was sent on the socket.
+     */
+    bool keepalive();
+
+    /** @brief Send a fire-and-forget keepalive for a specific stream identifier. */
+    bool keepalive(uint32_t streamId);
+
+    /** @brief Monotonic clock timestamp in nanoseconds (matches keepalive timing). */
+    static int64_t monotonicNowNs();
+
     /** @brief Whether the controllee has answered a probe. */
-    bool available() const { return _available; }
+    bool available() const { return _available.load(std::memory_order_acquire); }
 
     /**
      * @brief Replace the computed CAM word.
      * @param on Use @p cam instead of the computed value.
      * @param cam Raw CAM word.
      */
-    void setCamOverride(bool on, uint32_t cam) { _camOverride = on; _cam = cam; }
+    void setCamOverride(bool on, uint32_t cam) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _camOverride = on;
+        _cam = cam;
+    }
 
     /** @brief Set the action mode used by setField(). */
-    void setActionMode(ActionMode m) { _action = m; }
+    void setActionMode(ActionMode m) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _action = m;
+    }
 
     /** @brief Request acknowledgements for commands that change state. */
-    void setRequestAck(bool on) { _requestAck = on; }
+    void setRequestAck(bool on) {
+        std::lock_guard<std::mutex> lk(_mtx);
+        _requestAck = on;
+    }
 
     /** @brief Text of the most recent failure. */
-    const std::string &lastError() const { return _lastError; }
+    std::string lastError() const {
+        std::lock_guard<std::mutex> lk(_mtx);
+        return _lastError;
+    }
 
     /** @brief Commands sent since the session opened. */
-    uint64_t commandsSent() const { return _sent; }
+    uint64_t commandsSent() const { return _sent.load(std::memory_order_relaxed); }
 
     /** @brief Acknowledgements matched since the session opened. */
-    uint64_t acksReceived() const { return _acks; }
+    uint64_t acksReceived() const { return _acks.load(std::memory_order_relaxed); }
 
 private:
     uint32_t buildCam(bool queryState) const;
     bool exchange(const std::vector<uint8_t> &pkt, uint32_t messageId,
                   int timeoutMs, Ack *ack);
 
+    mutable std::mutex _mtx;
     int         _sock = -1;
     std::string _destAddr;
     uint16_t    _destPort = 0;
     uint32_t    _streamId = 0;
     uint32_t    _controllerId = 0;
     bool        _swap = false;
-    bool        _available = false;
+    std::atomic<bool> _available{false};
     bool        _requestAck = true;
     bool        _camOverride = false;
     uint32_t    _cam = 0;
     ActionMode  _action = ACTION_EXECUTE;
     uint32_t    _nextMessageId = 1;
     uint8_t     _count = 0;
-    uint64_t    _sent = 0;
-    uint64_t    _acks = 0;
+    std::atomic<uint64_t> _sent{0};
+    std::atomic<uint64_t> _acks{0};
     std::string _lastError;
 };
 
